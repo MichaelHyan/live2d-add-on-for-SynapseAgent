@@ -37,7 +37,7 @@
 
 | 文件 | 作用 |
 |---|---|
-| `chat_gui.py` | 对话界面（推荐入口），可托管桌宠、接入 AI、语音开关 |
+| `main.py` | 对话界面（推荐入口），可托管桌宠、接入 AI、语音开关 |
 | `live2d_test.py` | Live2D 主程序（渲染 + 表情/动作 + Python 接口） |
 | `live2d_preview.py` | 参数预览 & 表情映射编辑器（生成控制文件） |
 | `model_utils.py` | 模型信息解析（模型名 / 表情 / 动作 / 预设检测） |
@@ -72,7 +72,7 @@ pip install requests edge-tts librosa pygame numpy PyOpenGL live2d-py pywin32
 
 ```bat
 cd /d D:\git\liv2d-add-on-for-SynapseAgent
-python chat_gui.py
+python main.py
 ```
 
 会同时启动对话窗口 + Live2D 桌宠。
@@ -80,7 +80,7 @@ python chat_gui.py
 其它方式：
 
 ```bat
-python chat_gui.py --no-live2d    :: 仅对话窗（桌宠另开）
+python main.py --no-live2d    :: 仅对话窗（桌宠另开）
 python live2d_test.py             :: 仅启动桌宠
 python live2d_preview.py          :: 打开表情编辑器
 ```
