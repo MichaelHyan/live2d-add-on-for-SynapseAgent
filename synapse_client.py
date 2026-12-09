@@ -24,11 +24,16 @@ SynapseAgent HTTP 客户端
 import json
 import re
 import threading
+import uuid
 
 import requests
 
 DEFAULT_URL = 'http://127.0.0.1:56700/cnmd'
-DEFAULT_HEADERS = {'Content-Type': 'application/json; charset=utf-8'}
+#: 本进程的随机设备标识：插件启动时生成一次，进程退出即失效。
+#: 服务端据此把「谁能取走哪条回复」限定在发起方，避免多插件互抢内容。
+DEVICE_ID = 'live2d-' + uuid.uuid4().hex[:12]
+DEFAULT_HEADERS = {'Content-Type': 'application/json; charset=utf-8',
+                   'X-Device-Id': DEVICE_ID}
 DEFAULT_TIMEOUT = 15
 
 # 用拼接方式构造标签正则, 避免源码中出现字面量标签
@@ -94,6 +99,68 @@ class SynapseClient:
     def ask(self, content):
         """向 Agent 发送消息"""
         return self._post({'method': 'ask', 'params': {'content': content}})
+
+    @staticmethod
+    def _body(reply):
+        """剥掉 {ok, result:{...}} 包装，取出业务字段所在字典。"""
+        if isinstance(reply, dict):
+            result = reply.get('result')
+            if isinstance(result, dict):
+                return result
+            return reply
+        return {}
+
+    def ask_ts(self, content):
+        """发送消息并返回该轮对话的 ts；失败返回空串。
+
+        旧版后端不返回 ts，此时得到空串，调用方跳过轮询即可。
+        """
+        try:
+            body = self._body(self.ask(content))
+        except Exception:
+            return ''
+        ts = body.get('ts')
+        return str(ts) if ts else ''
+
+    def answer_by_ts(self, ts):
+        """按时间戳取该世代的下一段输出。
+
+        @returns: 字段恒存在的字典
+            text    本段文本（可能为空）
+            state   queued / running / done / expired / foreign / unknown
+            status  1=该世代仍在进行，0=已结束
+            empty   本段是否没有内容
+            current 后端当前活跃的 ts
+            ok      本次请求是否连上后端
+        """
+        info = {'text': '', 'state': 'unknown', 'status': 0,
+                'empty': True, 'current': '', 'ok': False}
+        try:
+            body = self._body(self._post(
+                {'method': 'answer_by_ts', 'params': {'ts': ts}}))
+        except Exception:
+            return info
+        if not body:
+            return info
+        try:
+            status = int(body.get('status') or 0)
+        except (TypeError, ValueError):
+            status = 0
+        text = body.get('response')
+        if text is None:
+            text = ''
+        elif not isinstance(text, str):
+            text = str(text)
+        current = body.get('current')
+        info.update({
+            'text': text,
+            'state': str(body.get('state') or 'unknown'),
+            'status': status,
+            'empty': bool(body.get('empty', not text)),
+            'current': '' if current is None else str(current),
+            'ok': True,
+        })
+        return info
 
     def answer_rp(self):
         """拉取一条回复并更新队列, 返回 (status, response)"""

@@ -243,6 +243,7 @@ class ChatWindow:
         self._voice_queue = queue.Queue()     # 待朗读文本
         self._stop = threading.Event()
         self._agent_busy = False
+        self._pending_ts = ''           # 当前世代的 ts（ask 的返回值）
         self._poll_thread = None
         self._voice_thread = None
         self._reply_started = False
@@ -486,7 +487,11 @@ class ChatWindow:
 
     def _ask_worker(self, msg):
         try:
-            self.client.ask(msg)
+            # 记下本轮的 ts：此后只按该 ts 取回复，不会拿到别的设备的内容
+            self._pending_ts = self.client.ask_ts(msg)
+            if not self._pending_ts:
+                self._reply_queue.put(
+                    '[投递失败] 后端没回时间戳（网络服务未开？端口被占用时后端会静默关掉 HTTP）')
         except Exception as e:
             self._reply_queue.put('[连接 Agent 失败] %s' % e)
 
@@ -524,17 +529,56 @@ class ChatWindow:
             print('[chat] 人设指令发送失败:', e)
 
     def _poll_loop(self):
+        """按 ts 拉取本会话的回复。
+
+        以前用 answer_rp() 从全局队首抢一条，多设备下会收到别人的内容。
+        现在只认自己 ask 得到的 ts：
+          * 有内容 → 上屏
+          * 终态（done / expired / foreign）→ 把残留片段取干净后收工
+          * 其它 → 继续等
+        """
         while not self._stop.is_set():
+            ts = self._pending_ts
+            if not ts:
+                self._stop.wait(self.poll_interval)
+                continue
             try:
-                status, resp = self.client.answer_rp()
-                self._agent_busy = bool(status)
-                text = synapse_client.strip_tool_call(resp)
+                info = self.client.answer_by_ts(ts)
+                state = str(info.get('state') or '')
+                text = synapse_client.strip_tool_call(info.get('text') or '')
                 if text:
                     self._reply_queue.put(text)
+                if state in ('done', 'expired', 'foreign'):
+                    self._drain_reply(ts)
+                    self._agent_busy = False
+                    if self._pending_ts == ts:
+                        self._pending_ts = ''
+                else:
+                    self._agent_busy = bool(info.get('status'))
             except Exception:
                 self._agent_busy = False
                 time.sleep(1.0)
             self._stop.wait(self.poll_interval)
+
+    def _drain_reply(self, ts, max_rounds=50):
+        """终态后把该世代残留在后端的片段取干净（连续两次取空即停）。"""
+        empty = 0
+        for _ in range(max_rounds):
+            if self._stop.is_set():
+                return
+            try:
+                info = self.client.answer_by_ts(ts)
+            except Exception:
+                return
+            text = synapse_client.strip_tool_call(info.get('text') or '')
+            if text:
+                empty = 0
+                self._reply_queue.put(text)
+            else:
+                empty += 1
+                if empty >= 2:
+                    return
+            time.sleep(0.1)
 
     def _poll_replies(self):
         """UI 线程轮询回复队列"""
